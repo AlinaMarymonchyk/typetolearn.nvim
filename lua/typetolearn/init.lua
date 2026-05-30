@@ -8,6 +8,7 @@ local ns = api.nvim_create_namespace("typetolearn")
 
 M.active_session = nil
 M._intercept_state = nil -- { bufnr, old_lines, new_lines } for full-buffer restore on cancel/skip
+M._intercept_queue = {}  -- pending intercept_change calls when a session is active
 M.config = {}
 M._hooked = false
 
@@ -338,6 +339,7 @@ function M.skip_session()
   M._intercept_state = nil
   M._echo("Skipped — changes applied.", "WarningMsg")
   M.active_session = nil
+  M._process_next_queued()
 end
 
 function M.cancel_session()
@@ -359,6 +361,21 @@ function M.cancel_session()
   M._intercept_state = nil
   M._echo("Cancelled — changes reverted.", "WarningMsg")
   M.active_session = nil
+  M._process_next_queued()
+end
+
+-- Drain one change from the intercept queue. Defer briefly so any in-flight
+-- buffer writes / autocmds settle. Peek-then-pop inside the deferred callback
+-- so the queue stays non-empty across the delay (the open_diff_blocking gate
+-- watches active_session/_intercept_state/queue length to know when to release).
+function M._process_next_queued()
+  if #M._intercept_queue == 0 then return end
+  vim.defer_fn(function()
+    local next_change = table.remove(M._intercept_queue, 1)
+    if not next_change then return end
+    _dbg("DRAIN: starting queued change, " .. #M._intercept_queue .. " remaining after this")
+    M._intercept_change(next_change.file_path, next_change.old_lines, next_change.new_lines)
+  end, 200)
 end
 
 -- Force-finish the session: fill in remaining text, write, clear modified.
@@ -437,12 +454,18 @@ function M._hook_claudecode()
   claude_diff.open_diff_blocking = function(old_file_path, new_file_path, new_file_contents, tab_name)
     _dbg("OPEN_DIFF: tab=" .. tostring(tab_name) .. " path=" .. tostring(old_file_path))
 
-    -- KEY FIX: If we have an active typing session, finish it NOW
-    -- (fills in remaining text, writes to disk, clears modified flag).
-    -- This prevents the "Cannot create diff: file has unsaved changes" error.
-    if M.active_session then
-      _dbg("OPEN_DIFF: force-finishing active session before new diff")
-      pcall(M._force_finish_session)
+    -- Serialize: hold Claude's diff RPC until any in-flight typing session
+    -- and queued changes are fully done. claudecode's open_diff_blocking is a
+    -- coroutine.yield with no internal timeout, and vim.wait keeps the event
+    -- loop running so input/keepalives flow while we wait.
+    if M.active_session or M._intercept_state or #M._intercept_queue > 0 then
+      _dbg("OPEN_DIFF: waiting for in-flight session/queue to drain")
+      vim.wait(2147483647, function()
+        return M.active_session == nil
+          and M._intercept_state == nil
+          and #M._intercept_queue == 0
+      end, 100)
+      _dbg("OPEN_DIFF: drained, proceeding")
     end
 
     -- Capture diff data (read old from disk AFTER finishing session, so it's current)
@@ -572,12 +595,20 @@ function M._intercept_change(file_path, old_lines, new_lines)
   if not file_path then return end
   if #old_lines == 0 and #new_lines == 0 then return end
 
-  -- If there's an active session, force-finish it
-  if M.active_session then
-    if not api.nvim_buf_is_valid(M.active_session.bufnr) then
+  -- If a session/intercept is in flight, queue this change so it runs
+  -- after the current one completes. Drained from process_range's all-done
+  -- branch and from skip_session/cancel_session.
+  if M.active_session or M._intercept_state then
+    if M.active_session and not api.nvim_buf_is_valid(M.active_session.bufnr) then
       M.active_session = nil
     else
-      M._force_finish_session()
+      _dbg("INTERCEPT: queuing (in-flight session) — queue size now " .. (#M._intercept_queue + 1))
+      table.insert(M._intercept_queue, {
+        file_path = file_path,
+        old_lines = old_lines,
+        new_lines = new_lines,
+      })
+      return
     end
   end
 
@@ -707,7 +738,12 @@ function M._intercept_change(file_path, old_lines, new_lines)
         vim.cmd("filetype detect")
       end)
       M._intercept_state = nil
-      M._echo("All changes typed!", "MoreMsg")
+      if #M._intercept_queue > 0 then
+        M._echo(string.format("Change typed (%d more queued)", #M._intercept_queue), "MoreMsg")
+      else
+        M._echo("All changes typed!", "MoreMsg")
+      end
+      M._process_next_queued()
       return
     end
 
