@@ -28,5 +28,12 @@ if not plenary then
 end
 vim.opt.runtimepath:append(plenary)
 
+-- Optional: claudecode.nvim, so the hook's API-contract test can check the real
+-- module. Skipped gracefully if absent (e.g. CI).
+local claudecode = data .. "/lazy/claudecode.nvim"
+if vim.fn.isdirectory(claudecode) == 1 then
+  vim.opt.runtimepath:append(claudecode)
+end
+
 -- --noplugin skips plugin/ scripts, so load plenary's command definitions explicitly.
 vim.cmd("runtime plugin/plenary.vim")

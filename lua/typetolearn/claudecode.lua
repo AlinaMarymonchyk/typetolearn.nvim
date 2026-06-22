@@ -44,18 +44,20 @@ function M._hook_claudecode()
   claude_diff.open_diff_blocking = function(old_file_path, new_file_path, new_file_contents, tab_name)
     _dbg("OPEN_DIFF: tab=" .. tostring(tab_name) .. " path=" .. tostring(old_file_path))
 
-    -- Serialize: hold Claude's diff RPC until any in-flight typing session
-    -- and queued changes are fully done. claudecode's open_diff_blocking is a
-    -- coroutine.yield with no internal timeout, and vim.wait keeps the event
-    -- loop running so input/keepalives flow while we wait.
+    -- Serialize: give any in-flight typing session / queued changes a chance to
+    -- finish before this diff is set up. This wait MUST be bounded: a human-driven
+    -- typing session can take arbitrarily long (or stall), and blocking Neovim's
+    -- main loop on it deadlocks the editor (the wait blocks the very keystrokes
+    -- that would finish the session). When the wait expires we proceed anyway —
+    -- the new change still gets queued by _intercept_change and typed in order.
     if M.active_session or M._intercept_state or #M._intercept_queue > 0 then
-      _dbg("OPEN_DIFF: waiting for in-flight session/queue to drain")
-      vim.wait(2147483647, function()
+      _dbg("OPEN_DIFF: waiting (bounded) for in-flight session/queue to drain")
+      local drained = vim.wait(2000, function()
         return M.active_session == nil
           and M._intercept_state == nil
           and #M._intercept_queue == 0
-      end, 100)
-      _dbg("OPEN_DIFF: drained, proceeding")
+      end, 50)
+      _dbg("OPEN_DIFF: " .. (drained and "drained, proceeding" or "wait timed out, proceeding anyway"))
     end
 
     -- Capture diff data (read old from disk AFTER finishing session, so it's current)
@@ -94,12 +96,15 @@ function M._hook_claudecode()
     if captured and captured.old_file_path and not captured._accepted_in_nvim then
       vim.defer_fn(function()
         pcall(function()
-          -- Check if disk actually changed (accept vs reject)
+          -- Disk state is the accept/reject signal. If Claude's CLI wrote the
+          -- change, the file differs from the captured "old" content => accepted,
+          -- so make the user type it. If the file is unchanged (or unreadable),
+          -- the change was rejected or never applied => do NOT start a session.
+          -- (Intercepting on "unchanged" is what used to force-type rejected
+          -- changes; doing it unconditionally also auto-applied accepted ones.)
           local disk_lines = _read_file_lines(captured.old_file_path)
           if not disk_lines then
-            if #captured.new_lines > 0 then
-              M._intercept_change(captured.old_file_path, captured.old_lines, captured.new_lines)
-            end
+            _dbg("CLOSE: disk unreadable — not intercepting")
             return
           end
 
@@ -117,11 +122,7 @@ function M._hook_claudecode()
           if changed then
             M._intercept_change(captured.old_file_path, captured.old_lines, captured.new_lines)
           else
-            -- Disk unchanged = diff setup failed (CLI didn't write).
-            -- Don't write to disk (would cause "unexpectedly modified" error).
-            -- Instead, intercept and set buffer content directly in _intercept_change.
-            _dbg("CLOSE_FALLBACK: intercepting without disk write")
-            M._intercept_change(captured.old_file_path, captured.old_lines, captured.new_lines)
+            _dbg("CLOSE: disk unchanged (rejected/no-op) — not intercepting")
           end
         end)
       end, 300)

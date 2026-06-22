@@ -54,6 +54,44 @@ describe("typetolearn", function()
     return api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
   end
 
+  -- Faithful fake of claudecode.diff, modelling the real status flow verified
+  -- against lua/claudecode/diff.lua: accept => _resolve_diff_as_saved,
+  -- reject => _resolve_diff_as_rejected, and closing a still-pending diff is
+  -- treated as a reject (diff.lua:1421-1423). The hook patches these in place.
+  local function install_fake_claudecode()
+    local active = {}
+    local fake = {}
+    fake.open_diff_blocking = function(_old, _new, _contents, tab)
+      active[tab] = { status = "pending" }
+      return "OPENED"
+    end
+    fake._resolve_diff_as_saved = function(tab, _buf)
+      if active[tab] then active[tab].status = "saved" end
+    end
+    fake._resolve_diff_as_rejected = function(tab)
+      if active[tab] then active[tab].status = "rejected" end
+    end
+    fake.close_diff_by_tab_name = function(tab)
+      local d = active[tab]
+      if not d then return false end
+      if d.status == "pending" then fake._resolve_diff_as_rejected(tab) end
+      active[tab] = nil
+      return true
+    end
+    package.loaded["claudecode.diff"] = fake
+    return fake
+  end
+
+  -- Replace the downstream action with a spy so these tests observe the hook's
+  -- accept/reject *decision* without running a full typing session.
+  local function spy_intercepts()
+    local calls = {}
+    tt._intercept_change = function(path, old, new)
+      table.insert(calls, { path = path, old = old, new = new })
+    end
+    return calls
+  end
+
   before_each(function()
     -- Reload the whole plugin (all submodules) so each test gets fresh state.
     for name in pairs(package.loaded) do
@@ -249,5 +287,125 @@ describe("typetolearn", function()
 
     os.remove(old_path)
     package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("open_diff_blocking never blocks the editor indefinitely (bounded wait)", function()
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+
+    -- an in-flight session that never completes on its own would, with an
+    -- unbounded wait, freeze Neovim for ~24 days. The wait must be bounded.
+    tt.active_session = { bufnr = api.nvim_get_current_buf() }
+
+    local start = vim.loop.hrtime()
+    local result = diff.open_diff_blocking("/tmp/ttl_x", "/tmp/ttl_x", "a\nb\n", "tabW")
+    local elapsed_ms = (vim.loop.hrtime() - start) / 1e6
+
+    assert.equals("OPENED", result)
+    -- lower bound proves the wait actually engaged (not a no-op false-green);
+    -- upper bound proves it is bounded (no ~24-day freeze).
+    assert.is_true(elapsed_ms >= 1000, "the in-flight gate should have engaged the wait; took only " .. elapsed_ms .. "ms")
+    assert.is_true(elapsed_ms < 5000, "open_diff_blocking must return within the bounded wait; took " .. elapsed_ms .. "ms")
+
+    tt.active_session = nil
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("starts a typing session when a diff is accepted", function()
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+    local calls = spy_intercepts()
+
+    local path = vim.fn.tempname()
+    local f = io.open(path, "w"); f:write("old\n"); f:close()
+
+    diff.open_diff_blocking(path, path, "new1\nnew2\n", "tabA")
+    diff._resolve_diff_as_saved("tabA", 0)
+    diff.close_diff_by_tab_name("tabA")
+
+    assert.is_true(
+      wait_for(function() return #calls > 0 end, 1500),
+      "accepting a diff should trigger an intercept (typing session)"
+    )
+    assert.equals(1, #calls)
+
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("starts a typing session when an accepted change reaches disk (no _resolve_diff_as_saved)", function()
+    -- Mirrors the real flow seen in the debug log: claudecode resolves via close
+    -- (status stays "pending" in nvim, no _resolve_diff_as_saved) and the CLI has
+    -- written the accepted change to disk. The change must still be typed.
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+    local calls = spy_intercepts()
+
+    local path = vim.fn.tempname()
+    local f = io.open(path, "w"); f:write("old\n"); f:close()
+
+    diff.open_diff_blocking(path, path, "new1\nnew2\n", "tabAD")
+    local f2 = io.open(path, "w"); f2:write("new1\nnew2\n"); f2:close() -- CLI applied the change
+    diff.close_diff_by_tab_name("tabAD")
+
+    assert.is_true(
+      wait_for(function() return #calls > 0 end, 800),
+      "an accepted change present on disk should start a typing session, not auto-apply"
+    )
+    assert.equals(1, #calls)
+
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("does NOT start a typing session when a diff is rejected", function()
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+    local calls = spy_intercepts()
+
+    local path = vim.fn.tempname()
+    local f = io.open(path, "w"); f:write("old\n"); f:close() -- reject leaves disk unchanged
+
+    diff.open_diff_blocking(path, path, "new1\nnew2\n", "tabR")
+    diff._resolve_diff_as_rejected("tabR")
+    diff.close_diff_by_tab_name("tabR")
+
+    wait_for(function() return #calls > 0 end, 700) -- close defers ~300ms before deciding
+    assert.equals(0, #calls, "rejecting a diff must not force the user to type it")
+
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("does NOT start a typing session when a pending diff is closed (implicit reject)", function()
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+    local calls = spy_intercepts()
+
+    local path = vim.fn.tempname()
+    local f = io.open(path, "w"); f:write("old\n"); f:close()
+
+    diff.open_diff_blocking(path, path, "new1\nnew2\n", "tabP")
+    diff.close_diff_by_tab_name("tabP") -- no accept/reject: claudecode treats as reject
+
+    wait_for(function() return #calls > 0 end, 700)
+    assert.equals(0, #calls, "closing a pending diff must not force typing")
+
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("real claudecode.diff still exposes the functions the hook patches", function()
+    local ok, diff = pcall(require, "claudecode.diff")
+    if not ok then return end -- claudecode not on runtimepath (e.g. CI): skip
+    assert.equals("function", type(diff.open_diff_blocking))
+    assert.equals("function", type(diff.close_diff_by_tab_name))
+    assert.equals("function", type(diff._resolve_diff_as_saved))
+    assert.equals("function", type(diff._resolve_diff_as_rejected))
   end)
 end)
