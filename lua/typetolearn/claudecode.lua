@@ -19,6 +19,14 @@ local function _read_file_lines(path)
   return _drop_trailing_blank(vim.split(content, "\n"))
 end
 
+local function _lines_equal(a, b)
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if a[i] ~= b[i] then return false end
+  end
+  return true
+end
+
 -- ============================================================================
 -- Hook into claudecode.nvim
 -- ============================================================================
@@ -37,6 +45,9 @@ function M._hook_claudecode()
   M._echo("Hooked into claudecode.nvim!", "MoreMsg")
 
   M._diff_data = {}
+  -- Per file_path: { original = <content before this burst>, gen = <counter> }.
+  -- Used to debounce/coalesce a burst of rapid edits into one net change.
+  local bursts = {}
 
   -- Patch open_diff_blocking: capture data AND force-finish any active session
   -- so the buffer is clean for claudecode's dirty-buffer check.
@@ -93,39 +104,36 @@ function M._hook_claudecode()
     _dbg("CLOSE_AFTER: captured=" .. tostring(captured ~= nil)
       .. " accepted_in_nvim=" .. tostring(captured and captured._accepted_in_nvim))
 
+    -- Debounce per file. AI edits arrive faster than a human can type, often
+    -- several to the same file (74->75->76->77). Intercepting each one piles up
+    -- and clobbers in-flight sessions, so instead we wait until the file stops
+    -- changing, then make the user type ONE net change: the file's pre-burst
+    -- content vs its settled content on disk. Re-reading disk after the quiet
+    -- period also avoids racing the CLI's write. Timer-based, never blocks.
     if captured and captured.old_file_path and not captured._accepted_in_nvim then
+      local path = captured.old_file_path
+      if not bursts[path] then
+        bursts[path] = { original = captured.old_lines }
+      end
+      bursts[path].gen = (bursts[path].gen or 0) + 1
+      local gen = bursts[path].gen
+      local debounce_ms = M.config.burst_debounce_ms or 1500
       vim.defer_fn(function()
+        local cur = bursts[path]
+        if not cur or cur.gen ~= gen then return end -- a newer edit reset the debounce
+        bursts[path] = nil
         pcall(function()
-          -- Disk state is the accept/reject signal. If Claude's CLI wrote the
-          -- change, the file differs from the captured "old" content => accepted,
-          -- so make the user type it. If the file is unchanged (or unreadable),
-          -- the change was rejected or never applied => do NOT start a session.
-          -- (Intercepting on "unchanged" is what used to force-type rejected
-          -- changes; doing it unconditionally also auto-applied accepted ones.)
-          local disk_lines = _read_file_lines(captured.old_file_path)
-          if not disk_lines then
-            _dbg("CLOSE: disk unreadable — not intercepting")
-            return
-          end
-
-          local changed = #disk_lines ~= #captured.old_lines
-          if not changed then
-            for idx = 1, #disk_lines do
-              if disk_lines[idx] ~= captured.old_lines[idx] then
-                changed = true
-                break
-              end
-            end
-          end
-
-          _dbg("CLOSE_DISK_CHECK: disk_lines=" .. #disk_lines .. " old_lines=" .. #captured.old_lines .. " changed=" .. tostring(changed))
-          if changed then
-            M._intercept_change(captured.old_file_path, captured.old_lines, captured.new_lines)
+          local final = _read_file_lines(path)
+          if not final then
+            _dbg("DEBOUNCE: " .. path .. " unreadable — skipping")
+          elseif _lines_equal(cur.original, final) then
+            _dbg("DEBOUNCE: " .. path .. " net unchanged (rejected/no-op) — not intercepting")
           else
-            _dbg("CLOSE: disk unchanged (rejected/no-op) — not intercepting")
+            _dbg("DEBOUNCE: " .. path .. " settled (" .. #cur.original .. " -> " .. #final .. ") — intercepting net change")
+            M._intercept_change(path, cur.original, final)
           end
         end)
-      end, 300)
+      end, debounce_ms)
     end
 
     return result

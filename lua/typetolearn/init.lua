@@ -16,6 +16,10 @@ local api = vim.api
 local defaults = {
   ghost_hl = "Comment",
   error_hl = "DiagnosticError",
+  -- How long a file must be quiet (ms) before a burst of Claude edits is
+  -- coalesced into one net change to type. Lower = react sooner but risk
+  -- splitting a burst; higher = wait longer before typing.
+  burst_debounce_ms = 1500,
 }
 
 -- ============================================================================

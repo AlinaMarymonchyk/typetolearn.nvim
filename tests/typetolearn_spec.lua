@@ -102,7 +102,8 @@ describe("typetolearn", function()
     tt = require("typetolearn")
     -- start_session reads M.config.ghost_hl / error_hl; populate without the rest
     -- of setup()'s global side effects (commands, autocmds, claudecode hooks).
-    tt.config = { ghost_hl = "Comment", error_hl = "DiagnosticError" }
+    -- Short burst debounce so the hook tests run fast.
+    tt.config = { ghost_hl = "Comment", error_hl = "DiagnosticError", burst_debounce_ms = 200 }
     ns = api.nvim_create_namespace("typetolearn")
     bufs = {}
   end)
@@ -355,6 +356,54 @@ describe("typetolearn", function()
       wait_for(function() return #calls > 0 end, 800),
       "an accepted change present on disk should start a typing session, not auto-apply"
     )
+    assert.equals(1, #calls)
+
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("coalesces a burst of same-file edits into one net change", function()
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+    local calls = spy_intercepts()
+
+    local path = vim.fn.tempname()
+    local f = io.open(path, "w"); f:write("a\n"); f:close()
+
+    -- three rapid edits to the same file before it goes quiet
+    diff.open_diff_blocking(path, path, "ab\n", "t1"); diff.close_diff_by_tab_name("t1")
+    diff.open_diff_blocking(path, path, "abc\n", "t2"); diff.close_diff_by_tab_name("t2")
+    diff.open_diff_blocking(path, path, "abcd\n", "t3"); diff.close_diff_by_tab_name("t3")
+    local w = io.open(path, "w"); w:write("abcd\n"); w:close() -- CLI's settled content
+
+    assert.is_true(wait_for(function() return #calls > 0 end, 1500), "the burst should produce an intercept")
+    vim.wait(300) -- let any extra (incorrect) intercepts surface
+    assert.equals(1, #calls)
+    assert.are.same({ "a" }, calls[1].old) -- pre-burst content
+    assert.are.same({ "abcd" }, calls[1].new) -- settled content
+
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("catches a change whose disk write lands after close (within the debounce window)", function()
+    local diff = install_fake_claudecode()
+    tt._hooked = false
+    tt._hook_claudecode()
+    local calls = spy_intercepts()
+
+    local path = vim.fn.tempname()
+    local f = io.open(path, "w"); f:write("old\n"); f:close()
+
+    diff.open_diff_blocking(path, path, "new1\nnew2\n", "tabLate")
+    diff.close_diff_by_tab_name("tabLate")
+    -- the CLI writes shortly after close, before the debounce fires
+    vim.defer_fn(function()
+      local x = io.open(path, "w"); x:write("new1\nnew2\n"); x:close()
+    end, 80)
+
+    assert.is_true(wait_for(function() return #calls > 0 end, 1500), "a write within the debounce window must be caught")
     assert.equals(1, #calls)
 
     os.remove(path)
