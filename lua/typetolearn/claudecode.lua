@@ -27,6 +27,58 @@ local function _lines_equal(a, b)
   return true
 end
 
+local function _has_inflight_change()
+  return M.active_session ~= nil
+    or M._intercept_state ~= nil
+    or #M._intercept_queue > 0
+end
+
+local function _send_deferred_response(co, result)
+  local responses = _G.claude_deferred_responses
+  local sender = responses and responses[tostring(co)]
+  if not sender then return end
+  sender(result)
+  responses[tostring(co)] = nil
+end
+
+local function _wait_for_inflight_change()
+  if not _has_inflight_change() then return true end
+
+  local co, is_main = coroutine.running()
+  if co and not is_main then
+    local resumed = false
+    local function resume_when_drained()
+      if not _has_inflight_change() then
+        if resumed then return end
+        resumed = true
+        local ok, result = coroutine.resume(co)
+        if not ok then
+          _dbg("OPEN_DIFF: failed to resume after drain: " .. tostring(result))
+          _send_deferred_response(co, {
+            error = {
+              code = -32603,
+              message = "Internal error",
+              data = tostring(result),
+            },
+          })
+        elseif coroutine.status(co) == "dead" then
+          _send_deferred_response(co, result)
+        end
+        return
+      end
+      vim.defer_fn(resume_when_drained, 50)
+    end
+
+    vim.defer_fn(resume_when_drained, 50)
+    coroutine.yield()
+    return true
+  end
+
+  return vim.wait(2000, function()
+    return not _has_inflight_change()
+  end, 50)
+end
+
 -- ============================================================================
 -- Hook into claudecode.nvim
 -- ============================================================================
@@ -49,26 +101,29 @@ function M._hook_claudecode()
   -- Used to debounce/coalesce a burst of rapid edits into one net change.
   local bursts = {}
 
-  -- Patch open_diff_blocking: capture data AND force-finish any active session
-  -- so the buffer is clean for claudecode's dirty-buffer check.
+  -- Patch open_diff_blocking: capture data after any in-flight typing session
+  -- and queued intercepts drain, so claudecode opens the next diff against the
+  -- intended file/window instead of racing typetolearn's active edit session.
   local original_open = claude_diff.open_diff_blocking
   claude_diff.open_diff_blocking = function(old_file_path, new_file_path, new_file_contents, tab_name)
     _dbg("OPEN_DIFF: tab=" .. tostring(tab_name) .. " path=" .. tostring(old_file_path))
 
-    -- Serialize: give any in-flight typing session / queued changes a chance to
-    -- finish before this diff is set up. This wait MUST be bounded: a human-driven
-    -- typing session can take arbitrarily long (or stall), and blocking Neovim's
-    -- main loop on it deadlocks the editor (the wait blocks the very keystrokes
-    -- that would finish the session). When the wait expires we proceed anyway —
-    -- the new change still gets queued by _intercept_change and typed in order.
-    if M.active_session or M._intercept_state or #M._intercept_queue > 0 then
-      _dbg("OPEN_DIFF: waiting (bounded) for in-flight session/queue to drain")
-      local drained = vim.wait(2000, function()
-        return M.active_session == nil
-          and M._intercept_state == nil
-          and #M._intercept_queue == 0
-      end, 50)
-      _dbg("OPEN_DIFF: " .. (drained and "drained, proceeding" or "wait timed out, proceeding anyway"))
+    -- Serialize without blocking the UI. claudecode calls open_diff_blocking from
+    -- a coroutine, so yield that request while the user finishes the current
+    -- typetolearn session; timers keep Neovim responsive. A direct non-coroutine
+    -- call falls back to a bounded wait and then fails closed rather than opening
+    -- the next diff while typetolearn is still busy.
+    if _has_inflight_change() then
+      _dbg("OPEN_DIFF: waiting for in-flight session/queue to drain")
+      local drained = _wait_for_inflight_change()
+      _dbg("OPEN_DIFF: " .. (drained and "drained, proceeding" or "still busy, aborting"))
+      if not drained then
+        error({
+          code = -32000,
+          message = "TypeToLearn is still processing the previous edit",
+          data = "Finish or cancel the active typing session before opening the next diff",
+        })
+      end
     end
 
     -- Capture diff data (read old from disk AFTER finishing session, so it's current)

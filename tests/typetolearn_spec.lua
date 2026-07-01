@@ -60,8 +60,9 @@ describe("typetolearn", function()
   -- treated as a reject (diff.lua:1421-1423). The hook patches these in place.
   local function install_fake_claudecode()
     local active = {}
-    local fake = {}
+    local fake = { open_calls = 0 }
     fake.open_diff_blocking = function(_old, _new, _contents, tab)
+      fake.open_calls = fake.open_calls + 1
       active[tab] = { status = "pending" }
       return "OPENED"
     end
@@ -117,6 +118,7 @@ describe("typetolearn", function()
       tt._intercept_state = nil
       tt._intercept_queue = {}
     end
+    _G.claude_deferred_responses = nil
     if api.nvim_get_mode().mode ~= "n" then
       api.nvim_feedkeys(api.nvim_replace_termcodes("<Esc>", true, false, true), "tx", false)
     end
@@ -290,26 +292,89 @@ describe("typetolearn", function()
     package.loaded["claudecode.diff"] = nil
   end)
 
-  it("open_diff_blocking never blocks the editor indefinitely (bounded wait)", function()
+  it("open_diff_blocking does not open the next diff until the active typing session drains", function()
     local diff = install_fake_claudecode()
     tt._hooked = false
     tt._hook_claudecode()
 
-    -- an in-flight session that never completes on its own would, with an
-    -- unbounded wait, freeze Neovim for ~24 days. The wait must be bounded.
-    tt.active_session = { bufnr = api.nvim_get_current_buf() }
+    local buf = api.nvim_get_current_buf()
+    tt.active_session = { bufnr = buf }
+    tt._intercept_state = { bufnr = buf, old_lines = { "old" }, new_lines = { "typed" } }
+    tt._intercept_queue = {
+      { file_path = "/tmp/ttl_queued", old_lines = { "q1" }, new_lines = { "q2" } },
+    }
 
-    local start = vim.loop.hrtime()
-    local result = diff.open_diff_blocking("/tmp/ttl_x", "/tmp/ttl_x", "a\nb\n", "tabW")
-    local elapsed_ms = (vim.loop.hrtime() - start) / 1e6
+    local result
+    local resumed_ok, resume_err = coroutine.resume(coroutine.create(function()
+      result = diff.open_diff_blocking("/tmp/ttl_x", "/tmp/ttl_x", "a\nb\n", "tabW")
+    end))
+    assert.is_true(resumed_ok, tostring(resume_err))
 
-    assert.equals("OPENED", result)
-    -- lower bound proves the wait actually engaged (not a no-op false-green);
-    -- upper bound proves it is bounded (no ~24-day freeze).
-    assert.is_true(elapsed_ms >= 1000, "the in-flight gate should have engaged the wait; took only " .. elapsed_ms .. "ms")
-    assert.is_true(elapsed_ms < 5000, "open_diff_blocking must return within the bounded wait; took " .. elapsed_ms .. "ms")
+    assert.is_true(
+      wait_for(function() return diff.open_calls > 0 end, 200) == false,
+      "the next diff must not open while typetolearn is still active"
+    )
+    assert.is_nil(result)
+
+    local timer_fired = false
+    vim.defer_fn(function()
+      timer_fired = true
+    end, 20)
+    assert.is_true(wait_for(function() return timer_fired end, 300), "the async gate must keep the event loop responsive")
 
     tt.active_session = nil
+    tt._intercept_state = nil
+    assert.is_true(
+      wait_for(function() return diff.open_calls > 0 end, 200) == false,
+      "the next diff must also wait for queued intercepts to drain"
+    )
+
+    tt._intercept_queue = {}
+    assert.is_true(
+      wait_for(function() return diff.open_calls == 1 and result == "OPENED" end, 1000),
+      "the diff should open once the active session drains"
+    )
+
+    package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("open_diff_blocking reports a deferred error if the postponed diff fails", function()
+    package.loaded["claudecode.diff"] = {
+      open_diff_blocking = function()
+        error("diff setup failed")
+      end,
+      close_diff_by_tab_name = function() return true end,
+      _resolve_diff_as_saved = function() end,
+    }
+    tt._hooked = false
+    tt._hook_claudecode()
+    local diff = package.loaded["claudecode.diff"]
+
+    tt.active_session = { bufnr = api.nvim_get_current_buf() }
+
+    local co = coroutine.create(function()
+      diff.open_diff_blocking("/tmp/ttl_x", "/tmp/ttl_x", "a\n", "tabErr")
+    end)
+    local resumed_ok, resume_err = coroutine.resume(co)
+    assert.is_true(resumed_ok, tostring(resume_err))
+    assert.equals("suspended", coroutine.status(co))
+
+    local response
+    _G.claude_deferred_responses = {
+      [tostring(co)] = function(result)
+        response = result
+      end,
+    }
+
+    tt.active_session = nil
+    assert.is_true(
+      wait_for(function() return response ~= nil end, 1000),
+      "a postponed diff setup failure should complete the deferred response"
+    )
+    assert.is_not_nil(response.error)
+    assert.matches("diff setup failed", response.error.data)
+
+    _G.claude_deferred_responses = nil
     package.loaded["claudecode.diff"] = nil
   end)
 
