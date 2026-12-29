@@ -1,5 +1,7 @@
 -- typetolearn: hook into claudecode.nvim's diff accept/reject to intercept changes.
 local M = require("typetolearn.state")
+local api = vim.api
+local uv = vim.uv or vim.loop
 local _dbg = M._dbg
 
 -- Drop a single trailing empty element (left by a trailing newline after split).
@@ -79,6 +81,71 @@ local function _wait_for_inflight_change()
   end, 50)
 end
 
+local function _diff_file_label(path)
+  local display = path and vim.fn.fnamemodify(path, ":~:.") or "(unknown file)"
+  if display == "" then display = tostring(path) end
+  return (" type-to-learn diff: %s "):format(display):gsub("%%", "%%%%")
+end
+
+local function _canonical_path(path)
+  if not path or path == "" then return nil end
+  return uv.fs_realpath(path) or vim.fn.fnamemodify(path, ":p")
+end
+
+local function _set_diff_winbar(tab_name, win, label)
+  if not api.nvim_win_is_valid(win) then return end
+  M._diff_winbars = M._diff_winbars or {}
+  M._diff_winbars[tab_name] = M._diff_winbars[tab_name] or {}
+  if M._diff_winbars[tab_name][win] == nil then
+    local ok, current = pcall(api.nvim_get_option_value, "winbar", { win = win })
+    M._diff_winbars[tab_name][win] = ok and current or ""
+  end
+  pcall(api.nvim_set_option_value, "winbar", label, { win = win })
+end
+
+local function _restore_diff_winbars(tab_name)
+  local saved = M._diff_winbars and M._diff_winbars[tab_name]
+  if not saved then return end
+  for win, winbar in pairs(saved) do
+    if api.nvim_win_is_valid(win) then
+      pcall(api.nvim_set_option_value, "winbar", winbar, { win = win })
+    end
+  end
+  M._diff_winbars[tab_name] = nil
+end
+
+local function _label_diff_windows(tab_name, file_path)
+  local label = _diff_file_label(file_path)
+  local abs_path = _canonical_path(file_path)
+  local diff_tabs = {}
+
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if api.nvim_win_is_valid(win) then
+      local buf = api.nvim_win_get_buf(win)
+      if vim.b[buf].claudecode_diff_tab_name == tab_name then
+        local ok, tab = pcall(api.nvim_win_get_tabpage, win)
+        if ok then diff_tabs[tab] = true end
+      end
+    end
+  end
+
+  if not next(diff_tabs) then return end
+
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if api.nvim_win_is_valid(win) then
+      local ok_tab, tab = pcall(api.nvim_win_get_tabpage, win)
+      if ok_tab and diff_tabs[tab] then
+        local buf = api.nvim_win_get_buf(win)
+        local buf_path = api.nvim_buf_get_name(buf)
+        local is_target_file = abs_path and _canonical_path(buf_path) == abs_path
+        if vim.b[buf].claudecode_diff_tab_name == tab_name or is_target_file then
+          _set_diff_winbar(tab_name, win, label)
+        end
+      end
+    end
+  end
+end
+
 -- ============================================================================
 -- Hook into claudecode.nvim
 -- ============================================================================
@@ -141,6 +208,10 @@ function M._hook_claudecode()
       _dbg("OPEN_DIFF_CAPTURED: old=" .. #old_lines .. " new=" .. #new_lines)
     end)
 
+    vim.defer_fn(function()
+      _label_diff_windows(tab_name, old_file_path)
+    end, 50)
+
     return original_open(old_file_path, new_file_path, new_file_contents, tab_name)
   end
 
@@ -155,6 +226,7 @@ function M._hook_claudecode()
     end)
 
     local result = original_close(tab_name)
+    _restore_diff_winbars(tab_name)
 
     _dbg("CLOSE_AFTER: captured=" .. tostring(captured ~= nil)
       .. " accepted_in_nvim=" .. tostring(captured and captured._accepted_in_nvim))

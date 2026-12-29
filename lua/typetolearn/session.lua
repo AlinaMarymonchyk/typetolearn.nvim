@@ -68,6 +68,7 @@ function M.start_session(bufnr, start_line, lines, opts)
     current_line = 0,
     current_col = 0,
     on_complete = opts.on_complete or function() end,
+    keep_insert_on_complete = opts.keep_insert_on_complete == true,
     total_chars = 0,
     typed_chars = 0,
     errors = 0,
@@ -264,14 +265,15 @@ function M._complete_session()
   local s = M.active_session
   if not s then return end
   _dbg("COMPLETE_SESSION: bufnr=" .. s.bufnr .. " line=" .. s.current_line .. "/" .. #s.lines)
-  M._cleanup(s)
+  M._cleanup(s, { keep_insert = s.keep_insert_on_complete })
   local accuracy = s.typed_chars > 0 and math.floor((s.typed_chars / (s.typed_chars + s.errors)) * 100) or 0
   M._echo(string.format("Done! %d chars, %d errors, %d%% accuracy", s.typed_chars, s.errors, accuracy), "MoreMsg")
   s.on_complete()
   M.active_session = nil
 end
 
-function M._cleanup(session)
+function M._cleanup(session, opts)
+  opts = opts or {}
   api.nvim_buf_clear_namespace(session.bufnr, ns, 0, -1)
   pcall(api.nvim_del_augroup_by_name, "TypeToLearn")
   pcall(vim.keymap.del, "i", "<CR>", { buffer = session.bufnr })
@@ -280,7 +282,9 @@ function M._cleanup(session)
   pcall(vim.keymap.del, "i", "<Esc>", { buffer = session.bufnr })
   pcall(vim.keymap.del, "i", "<C-y>", { buffer = session.bufnr })
   pcall(vim.keymap.del, "i", "<C-l>", { buffer = session.bufnr })
-  vim.cmd("stopinsert")
+  if not opts.keep_insert then
+    vim.cmd("stopinsert")
+  end
 end
 
 function M._flash_error(session)

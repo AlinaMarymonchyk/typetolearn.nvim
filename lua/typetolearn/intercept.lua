@@ -270,6 +270,7 @@ function M._intercept_change(file_path, old_lines, new_lines)
     local range = type_ranges[idx]
     M.start_session(target_bufnr, range.new_start, range.new_lines, {
       lines_already_blank = true,
+      keep_insert_on_complete = idx < #type_ranges or #M._intercept_queue > 0,
       on_complete = function()
         vim.defer_fn(function()
           process_range(idx + 1)

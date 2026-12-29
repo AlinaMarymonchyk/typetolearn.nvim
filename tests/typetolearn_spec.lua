@@ -292,6 +292,62 @@ describe("typetolearn", function()
     package.loaded["claudecode.diff"] = nil
   end)
 
+  it("labels Claude diff windows with the target file path and restores winbars on close", function()
+    local path = vim.fn.tempname()
+    local old_buf
+    local f = io.open(path, "w")
+    f:write("old\n")
+    f:close()
+
+    package.loaded["claudecode.diff"] = {
+      open_diff_blocking = function(old_file_path, _new_file_path, _contents, tab)
+        vim.cmd("edit " .. vim.fn.fnameescape(old_file_path))
+        old_buf = api.nvim_get_current_buf()
+        table.insert(bufs, old_buf)
+        vim.cmd("vsplit")
+        local proposed = api.nvim_create_buf(false, true)
+        api.nvim_win_set_buf(api.nvim_get_current_win(), proposed)
+        vim.b[proposed].claudecode_diff_tab_name = tab
+        table.insert(bufs, proposed)
+        return "OPENED"
+      end,
+      close_diff_by_tab_name = function() return true end,
+      _resolve_diff_as_saved = function() end,
+    }
+    tt._hooked = false
+    tt._hook_claudecode()
+    local diff = package.loaded["claudecode.diff"]
+
+    assert.equals("OPENED", diff.open_diff_blocking(path, path, "new\n", "tabLabel"))
+
+    local basename = vim.fn.fnamemodify(path, ":t")
+    assert.is_true(
+      wait_for(function()
+        local labeled = 0
+        for _, win in ipairs(api.nvim_list_wins()) do
+          local ok, winbar = pcall(api.nvim_get_option_value, "winbar", { win = win })
+          if ok and winbar:find("type%-to%-learn diff") and winbar:find(basename, 1, true) then
+            labeled = labeled + 1
+          end
+        end
+        return labeled >= 2
+      end, 1000),
+      "both sides of the Claude diff should show the target file"
+    )
+
+    diff.close_diff_by_tab_name("tabLabel")
+    for _, win in ipairs(api.nvim_list_wins()) do
+      local ok, winbar = pcall(api.nvim_get_option_value, "winbar", { win = win })
+      if ok then
+        assert.is_nil(winbar:find("type%-to%-learn diff"))
+      end
+    end
+
+    if old_buf then pcall(api.nvim_buf_delete, old_buf, { force = true }) end
+    os.remove(path)
+    package.loaded["claudecode.diff"] = nil
+  end)
+
   it("open_diff_blocking does not open the next diff until the active typing session drains", function()
     local diff = install_fake_claudecode()
     tt._hooked = false
@@ -336,6 +392,32 @@ describe("typetolearn", function()
     )
 
     package.loaded["claudecode.diff"] = nil
+  end)
+
+  it("can keep insert mode when completing an internal typing segment", function()
+    local original_cmd = vim.cmd
+    local commands = {}
+    vim.cmd = function(cmd)
+      table.insert(commands, cmd)
+      if cmd ~= "startinsert" and cmd ~= "stopinsert" then
+        return original_cmd(cmd)
+      end
+    end
+
+    local ok, err = pcall(function()
+      local buf = make_buf({ "" })
+      tt.start_session(buf, 0, { "a" }, {
+        lines_already_blank = true,
+        keep_insert_on_complete = true,
+      })
+      tt._on_char("a")
+    end)
+    vim.cmd = original_cmd
+
+    assert.is_true(ok, tostring(err))
+    for _, cmd in ipairs(commands) do
+      assert.not_equals("stopinsert", cmd)
+    end
   end)
 
   it("open_diff_blocking reports a deferred error if the postponed diff fails", function()
