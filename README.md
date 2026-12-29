@@ -119,3 +119,7 @@ Project layout:
 | `doc/typetolearn.txt` | Vim help, `:help typetolearn` |
 | `tests/` | Integration tests, one spec per area, shared code in `helpers.lua` |
 | `demo/` | Config and tape that record the demo GIF |
+
+## License
+
+[MIT](LICENSE)
