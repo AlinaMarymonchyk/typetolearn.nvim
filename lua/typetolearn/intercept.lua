@@ -17,9 +17,7 @@ end
 -- ============================================================================
 
 function M._compute_hunks(old_lines, new_lines)
-  if #old_lines == 0 then
-    return { { old_start = 0, old_count = 0, new_start = 0, new_lines = new_lines } }
-  end
+  if #old_lines == 0 then return { { old_start = 0, old_count = 0, new_start = 0, new_lines = new_lines } } end
 
   local old_text = table.concat(old_lines, "\n") .. "\n"
   local new_text = table.concat(new_lines, "\n") .. "\n"
@@ -68,9 +66,7 @@ function M.cancel_session()
   end
   -- Clean up extmarks, keymaps, insert mode AFTER restoring content
   M._cleanup(s)
-  if state and api.nvim_buf_is_valid(state.bufnr) then
-    _write_buf(state.bufnr)
-  end
+  if state and api.nvim_buf_is_valid(state.bufnr) then _write_buf(state.bufnr) end
   M._intercept_state = nil
   M._echo("Cancelled — changes reverted.", "WarningMsg")
   M.active_session = nil
@@ -113,8 +109,16 @@ end
 -- ============================================================================
 
 function M._intercept_change(file_path, old_lines, new_lines)
-  _dbg("INTERCEPT: path=" .. tostring(file_path) .. " old=" .. #old_lines .. " new=" .. #new_lines
-    .. " active_session=" .. tostring(M.active_session ~= nil))
+  _dbg(
+    "INTERCEPT: path="
+      .. tostring(file_path)
+      .. " old="
+      .. #old_lines
+      .. " new="
+      .. #new_lines
+      .. " active_session="
+      .. tostring(M.active_session ~= nil)
+  )
   if not file_path then return end
   if #old_lines == 0 and #new_lines == 0 then return end
 
@@ -144,9 +148,7 @@ function M._intercept_change(file_path, old_lines, new_lines)
 
   local type_hunks = {}
   for _, hunk in ipairs(hunks) do
-    if #hunk.new_lines > 0 then
-      table.insert(type_hunks, hunk)
-    end
+    if #hunk.new_lines > 0 then table.insert(type_hunks, hunk) end
   end
   if #type_hunks == 0 then return end
 
@@ -157,9 +159,7 @@ function M._intercept_change(file_path, old_lines, new_lines)
         local bt = vim.bo[buf].buftype
         local cfg = api.nvim_win_get_config(win)
         local is_float = cfg.relative and cfg.relative ~= ""
-        if not is_float and bt ~= "terminal" and bt ~= "nofile" then
-          return win
-        end
+        if not is_float and bt ~= "terminal" and bt ~= "nofile" then return win end
       end
     end
     return nil
@@ -174,14 +174,10 @@ function M._intercept_change(file_path, old_lines, new_lines)
     target_bufnr = api.nvim_get_current_buf()
   end
 
-  if not api.nvim_buf_is_loaded(target_bufnr) then
-    vim.fn.bufload(target_bufnr)
-  end
+  if not api.nvim_buf_is_loaded(target_bufnr) then vim.fn.bufload(target_bufnr) end
 
   -- Reload from disk to get the NEW content Claude wrote
-  pcall(api.nvim_buf_call, target_bufnr, function()
-    vim.cmd("silent! edit!")
-  end)
+  pcall(api.nvim_buf_call, target_bufnr, function() vim.cmd("silent! edit!") end)
 
   -- Verify buffer line count matches expected new content
   local buf_line_count = api.nvim_buf_line_count(target_bufnr)
@@ -246,8 +242,7 @@ function M._intercept_change(file_path, old_lines, new_lines)
     for _ = 1, #range.new_lines do
       table.insert(blanks, "")
     end
-    pcall(api.nvim_buf_set_lines, target_bufnr,
-      range.new_start, range.new_start + #range.new_lines, false, blanks)
+    pcall(api.nvim_buf_set_lines, target_bufnr, range.new_start, range.new_start + #range.new_lines, false, blanks)
   end
 
   -- Process ranges sequentially
@@ -270,17 +265,13 @@ function M._intercept_change(file_path, old_lines, new_lines)
     local range = type_ranges[idx]
     M.start_session(target_bufnr, range.new_start, range.new_lines, {
       lines_already_blank = true,
+      keep_insert_on_complete = idx < #type_ranges or #M._intercept_queue > 0,
       on_complete = function()
-        vim.defer_fn(function()
-          process_range(idx + 1)
-        end, 300)
+        vim.defer_fn(function() process_range(idx + 1) end, 300)
       end,
     })
   end
 
-  M._echo(
-    string.format("Type %d change(s) for %s", #type_ranges, vim.fn.fnamemodify(file_path, ":t")),
-    "MoreMsg"
-  )
+  M._echo(string.format("Type %d change(s) for %s", #type_ranges, vim.fn.fnamemodify(file_path, ":t")), "MoreMsg")
   process_range(1)
 end
