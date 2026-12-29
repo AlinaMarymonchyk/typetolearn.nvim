@@ -47,9 +47,7 @@ end
 function M.start_session(bufnr, start_line, lines, opts)
   opts = opts or {}
 
-  if M.active_session then
-    M.cancel_session()
-  end
+  if M.active_session then M.cancel_session() end
 
   -- Trim trailing empty lines
   while #lines > 0 and lines[#lines] == "" do
@@ -95,7 +93,7 @@ function M.start_session(bufnr, start_line, lines, opts)
   api.nvim_win_set_cursor(0, { start_line + 1, 0 })
   vim.cmd("startinsert")
   M._attach_keys(session)
-  M._echo("Type the ghost text. [Esc] to skip.", "MoreMsg")
+  M._echo("Type the ghost text. <Esc> cancels, <C-y> skips.", "MoreMsg")
 end
 
 -- ============================================================================
@@ -126,9 +124,7 @@ function M._attach_keys(session)
       if not M.active_session then return end
       local char = vim.v.char
       vim.v.char = ""
-      vim.schedule(function()
-        M._on_char(char)
-      end)
+      vim.schedule(function() M._on_char(char) end)
     end,
   })
 
@@ -145,7 +141,9 @@ function M._attach_keys(session)
     local sw = vim.bo[session.bufnr].shiftwidth
     if sw == 0 then sw = 4 end
     if vim.bo[session.bufnr].expandtab then
-      for _ = 1, sw do M._on_char(" ") end
+      for _ = 1, sw do
+        M._on_char(" ")
+      end
     else
       M._on_char("\t")
     end
@@ -282,9 +280,7 @@ function M._cleanup(session, opts)
   pcall(vim.keymap.del, "i", "<Esc>", { buffer = session.bufnr })
   pcall(vim.keymap.del, "i", "<C-y>", { buffer = session.bufnr })
   pcall(vim.keymap.del, "i", "<C-l>", { buffer = session.bufnr })
-  if not opts.keep_insert then
-    vim.cmd("stopinsert")
-  end
+  if not opts.keep_insert then vim.cmd("stopinsert") end
 end
 
 function M._flash_error(session)
@@ -295,9 +291,5 @@ function M._flash_error(session)
     hl_group = M.config.error_hl,
     priority = 200,
   })
-  if ok then
-    vim.defer_fn(function()
-      pcall(api.nvim_buf_del_extmark, session.bufnr, ns, id)
-    end, 200)
-  end
+  if ok then vim.defer_fn(function() pcall(api.nvim_buf_del_extmark, session.bufnr, ns, id) end, 200) end
 end

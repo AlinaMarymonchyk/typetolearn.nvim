@@ -24,9 +24,7 @@ function M._start_file_watching()
       if M.active_session then return end
       if vim.bo[ev.buf].buftype ~= "" then return end -- skip terminal/quickfix/etc.
       local name = api.nvim_buf_get_name(ev.buf)
-      if name ~= "" then
-        M._file_snapshots[name] = api.nvim_buf_get_lines(ev.buf, 0, -1, false)
-      end
+      if name ~= "" then M._file_snapshots[name] = api.nvim_buf_get_lines(ev.buf, 0, -1, false) end
     end,
   })
 

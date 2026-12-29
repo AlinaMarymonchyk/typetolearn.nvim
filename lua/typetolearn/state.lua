@@ -6,14 +6,15 @@ local M = {}
 local api = vim.api
 M.active_session = nil
 M._intercept_state = nil -- { bufnr, old_lines, new_lines } for full-buffer restore on cancel/skip
-M._intercept_queue = {}  -- pending intercept_change calls when a session is active
+M._intercept_queue = {} -- pending intercept_change calls when a session is active
 M.config = {}
 M._hooked = false
 
--- Debug log to file (temporary — remove after debugging)
-local _log_file = "/tmp/typetolearn_debug.log"
+-- Debug log, written only when the `debug` option is set.
+M._log_file = vim.fn.stdpath("log") .. "/typetolearn.log"
 local function _dbg(msg)
-  local f = io.open(_log_file, "a")
+  if not M.config.debug then return end
+  local f = io.open(M._log_file, "a")
   if f then
     f:write(os.date("%H:%M:%S") .. " " .. msg .. "\n")
     f:close()
@@ -21,8 +22,6 @@ local function _dbg(msg)
 end
 M._dbg = _dbg
 
-function M._echo(msg, hl)
-  api.nvim_echo({ { "[type-to-learn] " .. msg, hl or "Normal" } }, true, {})
-end
+function M._echo(msg, hl) api.nvim_echo({ { "[type-to-learn] " .. msg, hl or "Normal" } }, true, {}) end
 
 return M

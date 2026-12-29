@@ -6,9 +6,7 @@ local _dbg = M._dbg
 
 -- Drop a single trailing empty element (left by a trailing newline after split).
 local function _drop_trailing_blank(lines)
-  if #lines > 0 and lines[#lines] == "" then
-    table.remove(lines)
-  end
+  if #lines > 0 and lines[#lines] == "" then table.remove(lines) end
   return lines
 end
 
@@ -30,9 +28,7 @@ local function _lines_equal(a, b)
 end
 
 local function _has_inflight_change()
-  return M.active_session ~= nil
-    or M._intercept_state ~= nil
-    or #M._intercept_queue > 0
+  return M.active_session ~= nil or M._intercept_state ~= nil or #M._intercept_queue > 0
 end
 
 local function _send_deferred_response(co, result)
@@ -76,9 +72,7 @@ local function _wait_for_inflight_change()
     return true
   end
 
-  return vim.wait(2000, function()
-    return not _has_inflight_change()
-  end, 50)
+  return vim.wait(2000, function() return not _has_inflight_change() end, 50)
 end
 
 local function _diff_file_label(path)
@@ -107,9 +101,7 @@ local function _restore_diff_winbars(tab_name)
   local saved = M._diff_winbars and M._diff_winbars[tab_name]
   if not saved then return end
   for win, winbar in pairs(saved) do
-    if api.nvim_win_is_valid(win) then
-      pcall(api.nvim_set_option_value, "winbar", winbar, { win = win })
-    end
+    if api.nvim_win_is_valid(win) then pcall(api.nvim_set_option_value, "winbar", winbar, { win = win }) end
   end
   M._diff_winbars[tab_name] = nil
 end
@@ -156,9 +148,7 @@ function M._hook_claudecode()
   local ok, claude_diff = pcall(require, "claudecode.diff")
   if not ok then return end
 
-  if not claude_diff.open_diff_blocking or not claude_diff.close_diff_by_tab_name then
-    return
-  end
+  if not claude_diff.open_diff_blocking or not claude_diff.close_diff_by_tab_name then return end
 
   M._hooked = true
   M._echo("Hooked into claudecode.nvim!", "MoreMsg")
@@ -196,9 +186,7 @@ function M._hook_claudecode()
     -- Capture diff data (read old from disk AFTER finishing session, so it's current)
     pcall(function()
       local old_lines = _read_file_lines(old_file_path) or {}
-      local new_lines = new_file_contents
-        and _drop_trailing_blank(vim.split(new_file_contents, "\n"))
-        or {}
+      local new_lines = new_file_contents and _drop_trailing_blank(vim.split(new_file_contents, "\n")) or {}
 
       M._diff_data[tab_name] = {
         old_file_path = old_file_path,
@@ -208,9 +196,7 @@ function M._hook_claudecode()
       _dbg("OPEN_DIFF_CAPTURED: old=" .. #old_lines .. " new=" .. #new_lines)
     end)
 
-    vim.defer_fn(function()
-      _label_diff_windows(tab_name, old_file_path)
-    end, 50)
+    vim.defer_fn(function() _label_diff_windows(tab_name, old_file_path) end, 50)
 
     return original_open(old_file_path, new_file_path, new_file_contents, tab_name)
   end
@@ -228,8 +214,12 @@ function M._hook_claudecode()
     local result = original_close(tab_name)
     _restore_diff_winbars(tab_name)
 
-    _dbg("CLOSE_AFTER: captured=" .. tostring(captured ~= nil)
-      .. " accepted_in_nvim=" .. tostring(captured and captured._accepted_in_nvim))
+    _dbg(
+      "CLOSE_AFTER: captured="
+        .. tostring(captured ~= nil)
+        .. " accepted_in_nvim="
+        .. tostring(captured and captured._accepted_in_nvim)
+    )
 
     -- Debounce per file. AI edits arrive faster than a human can type, often
     -- several to the same file (74->75->76->77). Intercepting each one piles up
@@ -239,9 +229,7 @@ function M._hook_claudecode()
     -- period also avoids racing the CLI's write. Timer-based, never blocks.
     if captured and captured.old_file_path and not captured._accepted_in_nvim then
       local path = captured.old_file_path
-      if not bursts[path] then
-        bursts[path] = { original = captured.old_lines }
-      end
+      if not bursts[path] then bursts[path] = { original = captured.old_lines } end
       bursts[path].gen = (bursts[path].gen or 0) + 1
       local gen = bursts[path].gen
       local debounce_ms = M.config.burst_debounce_ms or 1500
@@ -256,7 +244,15 @@ function M._hook_claudecode()
           elseif _lines_equal(cur.original, final) then
             _dbg("DEBOUNCE: " .. path .. " net unchanged (rejected/no-op) — not intercepting")
           else
-            _dbg("DEBOUNCE: " .. path .. " settled (" .. #cur.original .. " -> " .. #final .. ") — intercepting net change")
+            _dbg(
+              "DEBOUNCE: "
+                .. path
+                .. " settled ("
+                .. #cur.original
+                .. " -> "
+                .. #final
+                .. ") — intercepting net change"
+            )
             M._intercept_change(path, cur.original, final)
           end
         end)
@@ -281,9 +277,7 @@ function M._hook_claudecode()
     if captured then
       pcall(function() M._diff_data[tab_name] = nil end)
       vim.defer_fn(function()
-        pcall(function()
-          M._intercept_change(captured.old_file_path, captured.old_lines, captured.new_lines)
-        end)
+        pcall(function() M._intercept_change(captured.old_file_path, captured.old_lines, captured.new_lines) end)
       end, 800)
     end
   end
