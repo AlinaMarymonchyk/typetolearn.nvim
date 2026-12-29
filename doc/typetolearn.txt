@@ -1,0 +1,71 @@
+*typetolearn.txt*    Type the code your AI assistant wrote
+
+==============================================================================
+CONTENTS                                                *typetolearn-contents*
+
+    Introduction ............ |typetolearn-introduction|
+    Setup ................... |typetolearn-setup|
+    Keys .................... |typetolearn-keys|
+    Commands ................ |typetolearn-commands|
+
+==============================================================================
+INTRODUCTION                                        *typetolearn-introduction*
+
+When Claude edits a file, typetolearn.nvim blanks the new lines and shows
+them as ghost text. You type them back, character by character. When the last
+character is typed, the file is saved with the full change.
+
+The plugin hooks into claudecode.nvim. Without it, the plugin watches open
+files and starts a typing session when a file changes on disk.
+
+Only added and changed lines are typed. Empty lines are filled in for you.
+Several quick edits to one file are merged into one change. Edits to other
+files wait in a queue until the current one is typed.
+
+==============================================================================
+SETUP                                                      *typetolearn-setup*
+
+                                                         *typetolearn.setup()*
+setup({opts})
+    Must be called once. {opts} is optional. The defaults are: >lua
+
+        require("typetolearn").setup({
+          ghost_hl = "Comment",
+          error_hl = "DiagnosticError",
+          burst_debounce_ms = 1500,
+          debug = false,
+        })
+<
+    ghost_hl            Highlight group of the text that is still to type.
+    error_hl            Highlight group of the flash on a wrong key.
+    burst_debounce_ms   How long a file must be quiet, in milliseconds,
+                        before a burst of edits is merged into one change.
+    debug               Write a debug log to stdpath("log")/typetolearn.log.
+
+==============================================================================
+KEYS                                                        *typetolearn-keys*
+
+These work in insert mode while a typing session is active.
+
+    any character   Inserted if it matches the ghost text. A wrong key
+                    flashes and is not inserted.
+    <CR>            Go to the next line, only at the end of the current one.
+    <Tab>           Type one level of indentation.
+    <BS>            Delete the last typed character.
+    <C-l>           Accept the rest of the current line.
+    <C-y>           Skip: apply the whole change without typing.
+    <Esc>           Cancel: revert the file to its content before the change.
+
+==============================================================================
+COMMANDS                                                *typetolearn-commands*
+
+                                                            *:TypeToLearnDemo*
+:TypeToLearnDemo    Start a short demo session at the cursor.
+
+                                                            *:TypeToLearnSkip*
+:TypeToLearnSkip    Apply the whole change without typing.
+
+                                                          *:TypeToLearnCancel*
+:TypeToLearnCancel  Revert the file to its content before the change.
+
+ vim:tw=78:ts=8:ft=help:norl:
