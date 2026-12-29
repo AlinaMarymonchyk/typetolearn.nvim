@@ -98,6 +98,44 @@ describe("typetolearn typing session", function()
     assert.equals(0, #ghost_marks(buf))
   end)
 
+  it("accepts the rest of the line on <C-l>", function()
+    local buf = make_buf({ "", "" })
+    tt.start_session(buf, 0, { "abc", "de" }, { lines_already_blank = true })
+
+    type_keys("a")
+    wait_for(function() return tt.active_session.current_col == 1 end)
+    type_keys("<C-l>")
+
+    assert.is_true(wait_for(function() return tt.active_session.current_line == 1 end))
+    assert.equals("abc", line(buf, 0))
+    assert.equals(0, tt.active_session.current_col)
+  end)
+
+  it("deletes the last typed character on <BS>", function()
+    local buf = make_buf({ "" })
+    tt.start_session(buf, 0, { "abc" }, { lines_already_blank = true })
+
+    type_keys("ab")
+    wait_for(function() return tt.active_session.current_col == 2 end)
+    type_keys("<BS>")
+
+    assert.is_true(wait_for(function() return tt.active_session.current_col == 1 end))
+    assert.equals("a", line(buf, 0))
+    assert.equals("bc", ghost_marks(buf)[1][4].virt_text[1][1])
+  end)
+
+  it("types one level of indentation on <Tab>", function()
+    local buf = make_buf({ "" })
+    vim.bo[buf].expandtab = true
+    vim.bo[buf].shiftwidth = 2
+    tt.start_session(buf, 0, { "  x" }, { lines_already_blank = true })
+
+    type_keys("<Tab>")
+
+    assert.is_true(wait_for(function() return tt.active_session.current_col == 2 end))
+    assert.equals("  ", line(buf, 0))
+  end)
+
   it("skip_session applies the change and writes it to disk (exercises _write_buf)", function()
     local path = vim.fn.tempname()
     local f = io.open(path, "w")
